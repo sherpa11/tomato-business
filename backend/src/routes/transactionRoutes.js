@@ -3,6 +3,7 @@ import {
   createSale,
   createPayment,
   createBorrow,
+  createBulkTransactions,
   getTransactions,
   getTransactionById,
   voidTransaction,
@@ -16,6 +17,7 @@ const router = express.Router();
 router.post('/sale', protect, createSale);
 router.post('/payment', protect, createPayment);
 router.post('/borrow', protect, createBorrow);
+router.post('/bulk', protect, createBulkTransactions);
 router.get('/', protect, getTransactions);
 router.get('/consolidated', protect, getConsolidatedBill);
 router.get('/:id', protect, validateObjectId('id'), getTransactionById);

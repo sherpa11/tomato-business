@@ -1,9 +1,11 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { Link } from 'react-router-dom';
 import {
   PlusCircle,
   Receipt,
   CreditCard,
   Package,
+  ClipboardList,
   Truck,
   AlertCircle,
   RefreshCw,
@@ -285,6 +287,15 @@ export default function Dashboard() {
 
         {/* Large Market Touch Buttons with Responsive Layout */}
         <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 sm:gap-2.5 w-full md:w-auto">
+          <Link
+            to="/quick-entry"
+            className="col-span-2 sm:flex-initial inline-flex items-center justify-center gap-2 h-12 sm:h-11 px-5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-sm shadow-xs transition-all active:scale-[0.98] cursor-pointer"
+            title="Enter multiple customer bills & payments on one screen"
+          >
+            <ClipboardList className="w-5 h-5 sm:w-4 sm:h-4 shrink-0 text-amber-400" />
+            <span>Quick Daily Entry</span>
+          </Link>
+
           <button
             onClick={() => setSaleModalOpen(true)}
             className="col-span-2 sm:flex-initial inline-flex items-center justify-center gap-2 h-12 sm:h-11 px-5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-sm shadow-xs transition-all active:scale-[0.98] cursor-pointer"

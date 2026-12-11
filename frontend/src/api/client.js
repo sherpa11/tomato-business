@@ -224,6 +224,11 @@ export const transactionsAPI = {
     invalidateDropdownCache();
     return res;
   },
+  createBulk: async (data) => {
+    const res = await api.post('/transactions/bulk', data);
+    invalidateDropdownCache();
+    return res;
+  },
   voidTransaction: async (id, data) => {
     const res = await api.post(`/transactions/${id}/void`, data);
     invalidateDropdownCache();

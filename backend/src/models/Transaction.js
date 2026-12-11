@@ -92,6 +92,12 @@ const transactionSchema = new mongoose.Schema(
     voidReason: {
       type: String,
       default: ''
+    },
+    // Optional batch identifier for bulk daily entry idempotency (prevents duplicate batch submissions)
+    batchId: {
+      type: String,
+      default: undefined,
+      index: true
     }
   },
   { timestamps: true }

@@ -7,6 +7,7 @@ import { SettingsProvider } from './context/SettingsContext';
 import Navbar from './components/Navbar';
 import MobileBottomNav from './components/MobileBottomNav';
 import Dashboard from './pages/Dashboard';
+import QuickDailyEntry from './pages/QuickDailyEntry';
 import Buyers from './pages/Buyers';
 import BuyerLedger from './pages/BuyerLedger';
 import Suppliers from './pages/Suppliers';
@@ -136,6 +137,14 @@ export default function App() {
                   element={
                     <ProtectedRoute>
                       <Dashboard />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/quick-entry"
+                  element={
+                    <ProtectedRoute>
+                      <QuickDailyEntry />
                     </ProtectedRoute>
                   }
                 />

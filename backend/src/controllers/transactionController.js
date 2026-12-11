@@ -309,6 +309,214 @@ export const createBorrow = async (req, res, next) => {
   }
 };
 
+/**
+ * Record multiple SALE and/or PAYMENT transactions in one verified bulk batch.
+ * - Strictly validates all rows before writing any record.
+ * - Supports optional batchId for idempotency / duplicate submission prevention.
+ * - Uses existing Transaction schema & runs recalculateBuyerLedger once per affected buyer.
+ */
+export const createBulkTransactions = async (req, res, next) => {
+  try {
+    const { transactionDate, batchId, entries } = req.body;
+
+    if (!transactionDate || !/^\d{4}-\d{2}-\d{2}$/.test(transactionDate)) {
+      return res.status(400).json({ success: false, message: 'Valid transaction date (YYYY-MM-DD) is required' });
+    }
+
+    if (!Array.isArray(entries) || entries.length === 0) {
+      return res.status(400).json({ success: false, message: 'At least one entry is required' });
+    }
+
+    if (entries.length > 500) {
+      return res.status(400).json({ success: false, message: 'Maximum 500 entries allowed per batch' });
+    }
+
+    const cleanBatchId = batchId ? String(batchId).trim() : '';
+    if (cleanBatchId) {
+      const existingBatch = await Transaction.find({ batchId: cleanBatchId, isVoid: false }).lean();
+      if (existingBatch.length > 0) {
+        return res.status(200).json({
+          success: true,
+          duplicatePrevented: true,
+          transactions: existingBatch,
+          count: existingBatch.length,
+          message: `This batch (${existingBatch.length} entries) was already saved. Duplicate submission prevented.`
+        });
+      }
+    }
+
+    // Collect and fetch all unique buyers upfront
+    const buyerIds = [...new Set(entries.map((e) => (e?.buyerId ? String(e.buyerId).trim() : '')).filter(Boolean))];
+    if (buyerIds.length === 0) {
+      return res.status(400).json({ success: false, message: 'Each entry must have a confirmed customer' });
+    }
+
+    const buyersList = await Buyer.find({ _id: { $in: buyerIds } }).lean();
+    const buyerMap = new Map(buyersList.map((b) => [String(b._id), b]));
+
+    const normalizedRows = [];
+    for (let i = 0; i < entries.length; i++) {
+      const row = entries[i] || {};
+      const rowNum = i + 1;
+      const bId = row.buyerId ? String(row.buyerId).trim() : '';
+      const buyer = buyerMap.get(bId);
+
+      if (!buyer) {
+        return res.status(400).json({
+          success: false,
+          message: `Row ${rowNum}: Valid existing customer is required`
+        });
+      }
+      if (buyer.active === false) {
+        return res.status(400).json({
+          success: false,
+          message: `Row ${rowNum} (${buyer.name}): Inactive customer cannot be billed`
+        });
+      }
+
+      const bigBoxes = Number(row.bigBoxes) || 0;
+      const smallBoxes = Number(row.smallBoxes) || 0;
+      const paid = roundMoney(Number(row.amountPaid) || 0);
+      const rate = Math.round(Number(row.ratePerBigBox) || 0);
+      const notes = row.notes ? String(row.notes).trim() : '';
+
+      if (bigBoxes < 0 || smallBoxes < 0) {
+        return res.status(400).json({
+          success: false,
+          message: `Row ${rowNum} (${buyer.name}): Box quantities cannot be negative`
+        });
+      }
+      if (paid < 0) {
+        return res.status(400).json({
+          success: false,
+          message: `Row ${rowNum} (${buyer.name}): Amount paid cannot be negative`
+        });
+      }
+
+      const hasBoxes = bigBoxes > 0 || smallBoxes > 0;
+      if (!hasBoxes && paid <= 0) {
+        return res.status(400).json({
+          success: false,
+          message: `Row ${rowNum} (${buyer.name}): Enter box quantity or payment amount`
+        });
+      }
+
+      if (hasBoxes && rate <= 0) {
+        return res.status(400).json({
+          success: false,
+          message: `Row ${rowNum} (${buyer.name}): Rate per Big Box must be greater than zero`
+        });
+      }
+
+      if (hasBoxes) {
+        const bigEquivalent = calculateBigEquivalent(bigBoxes, smallBoxes);
+        const billAmount = roundMoney(bigEquivalent * rate);
+
+        normalizedRows.push({
+          buyerId: buyer._id,
+          buyerName: buyer.name,
+          transactionDate,
+          type: 'SALE',
+          bigBoxes,
+          smallBoxes,
+          bigEquivalent,
+          ratePerBigBox: rate,
+          billAmount,
+          items: [
+            {
+              bigBoxes,
+              smallBoxes,
+              bigEquivalent,
+              ratePerBigBox: rate,
+              lineAmount: billAmount,
+              billAmount
+            }
+          ],
+          amountPaid: paid,
+          oldBalance: 0,
+          totalDue: billAmount,
+          newBalance: billAmount - paid,
+          notes,
+          ...(cleanBatchId ? { batchId: cleanBatchId } : {})
+        });
+      } else {
+        normalizedRows.push({
+          buyerId: buyer._id,
+          buyerName: buyer.name,
+          transactionDate,
+          type: 'PAYMENT',
+          bigBoxes: 0,
+          smallBoxes: 0,
+          bigEquivalent: 0,
+          ratePerBigBox: 0,
+          billAmount: 0,
+          amountPaid: paid,
+          oldBalance: 0,
+          totalDue: 0,
+          newBalance: -paid,
+          notes,
+          ...(cleanBatchId ? { batchId: cleanBatchId } : {})
+        });
+      }
+    }
+
+    // Create transactions cleanly and track unique buyers to recalculate chronologically
+    const createdDocs = [];
+    const affectedBuyerIds = new Set();
+
+    for (const docData of normalizedRows) {
+      const created = await Transaction.create(docData);
+      createdDocs.push(created);
+      affectedBuyerIds.add(String(docData.buyerId));
+    }
+
+    // Run strict chronological recalculation once per affected buyer
+    for (const bId of affectedBuyerIds) {
+      await recalculateBuyerLedger(bId);
+    }
+
+    const createdIds = createdDocs.map((d) => d._id);
+    const finalTransactions = await Transaction.find({ _id: { $in: createdIds } })
+      .sort({ createdAt: 1, _id: 1 })
+      .lean();
+
+    let totalBillsCreated = 0;
+    let totalPaymentsCreated = 0;
+    let totalBillAmount = 0;
+    let totalAmountPaid = 0;
+    let totalBigEquivalent = 0;
+
+    finalTransactions.forEach((tx) => {
+      if (tx.type === 'SALE') {
+        totalBillsCreated += 1;
+        totalBillAmount += Number(tx.billAmount) || 0;
+        totalBigEquivalent += Number(tx.bigEquivalent) || 0;
+      } else if (tx.type === 'PAYMENT') {
+        totalPaymentsCreated += 1;
+      }
+      totalAmountPaid += Number(tx.amountPaid) || 0;
+    });
+
+    res.status(201).json({
+      success: true,
+      count: finalTransactions.length,
+      transactions: finalTransactions,
+      summary: {
+        totalEntries: finalTransactions.length,
+        customersCount: affectedBuyerIds.size,
+        totalBillsCreated,
+        totalPaymentsCreated,
+        totalBigEquivalent,
+        totalBillAmount: roundMoney(totalBillAmount),
+        totalAmountPaid: roundMoney(totalAmountPaid)
+      },
+      message: `Saved ${finalTransactions.length} entries across ${affectedBuyerIds.size} customer(s)`
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 export const getTransactions = async (req, res, next) => {
   try {
     const { date, startDate, endDate, buyerId, type, isVoid } = req.query;
